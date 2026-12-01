@@ -2,7 +2,8 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "**" ]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -141,72 +142,4 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/example/fiveminutealert/AlertController.kt
           package com.example.fiveminutealert
           import android.content.Context
-          import android.media.AudioManager
-          import android.media.ToneGenerator
-          import android.os.*
-          object AlertController {
-              private val handler = Handler(Looper.getMainLooper())
-              private var toneGenerator: ToneGenerator? = null
-              private var isRinging = false
-              private var lastMatchedText: String = "尚未偵測到目標文字"
-              private var eventCount: Int = 0
-              private val listeners = mutableSetOf<() -> Unit>()
-              fun isAlerting(): Boolean = isRinging
-              fun getLastMatchedText(): String = lastMatchedText
-              fun getEventCount(): Int = eventCount
-              fun recordEvent(matched: String? = null) {
-                  eventCount++
-                  if (!matched.isNullOrBlank()) {
-                      lastMatchedText = matched
-                  }
-                  notifyListeners()
-              }
-              fun addListener(listener: () -> Unit) { listeners.add(listener); listener() }
-              fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
-              private fun notifyListeners() {
-                  handler.post { listeners.forEach { it() } }
-              }
-              fun startAlert(context: Context) {
-                  if (isRinging) return
-                  isRinging = true
-                  notifyListeners()
-                  val appContext = context.applicationContext
-                  val loopRunnable = object : Runnable {
-                      override fun run() {
-                          if (!isRinging) return
-                          playSingleBeepAndVibrate(appContext)
-                          handler.postDelayed(this, 1300L)
-                      }
-                  }
-                  handler.post(loopRunnable)
-              }
-              fun stopAlert() {
-                  isRinging = false
-                  handler.removeCallbacksAndMessages(null)
-                  try { toneGenerator?.stopTone(); toneGenerator?.release() } catch (_: Exception) {}
-                  toneGenerator = null
-                  notifyListeners()
-              }
-              private fun playSingleBeepAndVibrate(context: Context) {
-                  try {
-                      if (toneGenerator == null) toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-                      toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
-                  } catch (_: Exception) {}
-                  val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                      (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-                  } else {
-                      @Suppress("DEPRECATION")
-                      context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-                  }
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      vibrator.vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
-                  } else {
-                      @Suppress("DEPRECATION")
-                      vibrator.vibrate(600)
-                  }
-              }
-          }
-          EOF
-
-          cat << 'EOF' > app/src/main/java/com/example/fiveminutealert/ScreenMonitorService.kt
-          package com.example.fiveminutealert
+          import android
