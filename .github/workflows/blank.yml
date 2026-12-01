@@ -2,6 +2,7 @@ name: Build Android APK
 
 on:
   push:
+    branches: [ "**" ]
   workflow_dispatch:
 
 jobs:
@@ -22,6 +23,7 @@ jobs:
 
       - name: Generate Project Files
         run: |
+          set -e
           mkdir -p app/src/main/java/com/example/fiveminutealert
           mkdir -p app/src/main/res/xml
           mkdir -p app/src/main/res/values
@@ -185,4 +187,26 @@ jobs:
                   toneGenerator = null
                   notifyListeners()
               }
-              private fun playSingleBeep
+              private fun playSingleBeepAndVibrate(context: Context) {
+                  try {
+                      if (toneGenerator == null) toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+                      toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
+                  } catch (_: Exception) {}
+                  val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                  } else {
+                      @Suppress("DEPRECATION")
+                      context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      vibrator.vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
+                  } else {
+                      @Suppress("DEPRECATION")
+                      vibrator.vibrate(600)
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/fiveminutealert/ScreenMonitorService.kt
+          package com.example.fiveminutealert
