@@ -11,6 +11,9 @@ jobs:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -125,12 +128,12 @@ jobs:
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged"
+              android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeNotificationStateChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagReportViewIds"
               android:canRetrieveWindowContent="true"
               android:description="@string/service_description"
-              android:notificationTimeout="300" />
+              android:notificationTimeout="150" />
           EOF
 
           cat << 'EOF' > app/src/main/java/com/example/fiveminutealert/AlertController.kt
@@ -143,11 +146,24 @@ jobs:
               private val handler = Handler(Looper.getMainLooper())
               private var toneGenerator: ToneGenerator? = null
               private var isRinging = false
-              private val listeners = mutableSetOf<(Boolean) -> Unit>()
+              private var lastMatchedText: String = "尚未偵測到目標文字"
+              private var eventCount: Int = 0
+              private val listeners = mutableSetOf<() -> Unit>()
               fun isAlerting(): Boolean = isRinging
-              fun addListener(listener: (Boolean) -> Unit) { listeners.add(listener); listener(isRinging) }
-              fun removeListener(listener: (Boolean) -> Unit) { listeners.remove(listener) }
-              private fun notifyListeners() { listeners.forEach { it(isRinging) } }
+              fun getLastMatchedText(): String = lastMatchedText
+              fun getEventCount(): Int = eventCount
+              fun recordEvent(matched: String? = null) {
+                  eventCount++
+                  if (!matched.isNullOrBlank()) {
+                      lastMatchedText = matched
+                  }
+                  notifyListeners()
+              }
+              fun addListener(listener: () -> Unit) { listeners.add(listener); listener() }
+              fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
+              private fun notifyListeners() {
+                  handler.post { listeners.forEach { it() } }
+              }
               fun startAlert(context: Context) {
                   if (isRinging) return
                   isRinging = true
@@ -199,27 +215,78 @@ jobs:
           class ScreenMonitorService : AccessibilityService() {
               companion object { @Volatile var instance: ScreenMonitorService? = null }
               private var lastAlertTime = 0L
-              private val cooldownMillis = 120_000L
-              private val targetKeywords = listOf("5分鐘", "5 分鐘", "5 min")
-              override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-              override fun onUnbind(intent: Intent?): Boolean { if (instance == this) instance = null; AlertController.stopAlert(); return super.onUnbind(intent) }
-              override fun onDestroy() { if (instance == this) instance = null; AlertController.stopAlert(); super.onDestroy() }
+              private val cooldownMillis = 30_000L
+              private val targetKeywords = listOf("5分鐘", "5 分鐘", "５分鐘", "五分鐘", "5 min", "5min", "5分")
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  instance = this
+                  AlertController.recordEvent("無障礙服務已連線")
+              }
+              override fun onUnbind(intent: Intent?): Boolean {
+                  if (instance == this) instance = null
+                  AlertController.stopAlert()
+                  return super.onUnbind(intent)
+              }
+              override fun onDestroy() {
+                  if (instance == this) instance = null
+                  AlertController.stopAlert()
+                  super.onDestroy()
+              }
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  event?.text?.forEach { charSeq ->
+                      val s = charSeq?.toString() ?: ""
+                      val matched = findKeyword(s)
+                      if (matched != null) {
+                          AlertController.recordEvent("通知/事件: $s")
+                          triggerIfAllowed()
+                          return
+                      }
+                  }
+                  var foundMatch: String? = null
+                  rootInActiveWindow?.let { root ->
+                      foundMatch = findInNodeTree(root)
+                  }
+                  if (foundMatch == null) {
+                      for (win in windows) {
+                          val winRoot = win.root ?: continue
+                          val m = findInNodeTree(winRoot)
+                          if (m != null) {
+                              foundMatch = m
+                              break
+                          }
+                      }
+                  }
+                  AlertController.recordEvent(foundMatch)
+                  if (foundMatch != null) {
+                      triggerIfAllowed()
+                  }
+              }
+              private fun triggerIfAllowed() {
                   if (AlertController.isAlerting()) return
                   val now = System.currentTimeMillis()
                   if (now - lastAlertTime < cooldownMillis) return
-                  val rootNode = rootInActiveWindow ?: return
-                  if (containsTargetText(rootNode)) { lastAlertTime = now; AlertController.startAlert(this) }
+                  lastAlertTime = now
+                  AlertController.startAlert(this)
               }
-              private fun containsTargetText(node: AccessibilityNodeInfo?): Boolean {
-                  if (node == null) return false
+              private fun findKeyword(source: String): String? {
+                  for (kw in targetKeywords) {
+                      if (source.contains(kw, ignoreCase = true)) {
+                          return source.trim().take(40)
+                      }
+                  }
+                  return null
+              }
+              private fun findInNodeTree(node: AccessibilityNodeInfo?): String? {
+                  if (node == null) return null
                   val textStr = node.text?.toString() ?: ""
                   val descStr = node.contentDescription?.toString() ?: ""
-                  for (keyword in targetKeywords) {
-                      if (textStr.contains(keyword, ignoreCase = true) || descStr.contains(keyword, ignoreCase = true)) return true
+                  findKeyword(textStr)?.let { return it }
+                  findKeyword(descStr)?.let { return it }
+                  for (i in 0 until node.childCount) {
+                      val childMatch = findInNodeTree(node.getChild(i))
+                      if (childMatch != null) return childMatch
                   }
-                  for (i in 0 until node.childCount) { if (containsTargetText(node.getChild(i))) return true }
-                  return false
+                  return null
               }
               override fun onInterrupt() { AlertController.stopAlert() }
           }
@@ -236,38 +303,45 @@ jobs:
           import android.widget.TextView
           class MainActivity : Activity() {
               private lateinit var statusText: TextView
-              private lateinit var btnStopAlert: Button
-              private val alertStateListener: (Boolean) -> Unit = { alerting ->
+              private lateinit var debugText: TextView
+              private lateinit var btnToggleAlert: Button
+              private val stateListener: () -> Unit = {
                   runOnUiThread {
-                      if (alerting) {
-                          statusText.text = "狀態：警報響鈴中！按下方「停止警報」可立即關閉。"
-                          btnStopAlert.isEnabled = true
+                      val alerting = AlertController.isAlerting()
+                      statusText.text = if (alerting) {
+                          "狀態：警報響鈴中！按下方按鈕可停止。"
                       } else {
-                          statusText.text = "狀態：待機監控中"
-                          btnStopAlert.isEnabled = false
+                          "狀態：待機監控中"
                       }
+                      btnToggleAlert.text = if (alerting) "停止警報" else "測試警告音效與震動"
+                      debugText.text = "監控事件數：${AlertController.getEventCount()}\n最近命中：${AlertController.getLastMatchedText()}"
                   }
               }
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 64, 48, 48) }
                   val infoText = TextView(this).apply {
-                      text = "使用步驟：\n1. 點擊下方按鈕開啟「無障礙設定」\n2. 找到「5分鐘螢幕警告」並開啟\n3. 建議至應用程式資訊將電池設為「無限制」"
-                      textSize = 16f; setPadding(0, 0, 0, 24)
+                      text = "使用步驟：\n1. 先至應用程式資訊開啟「允許受限制的設定」與電池「無限制」\n2. 點擊下方按鈕開啟「無障礙設定」並啟用本程式\n3. 畫面出現「5分鐘」或「五分鐘」時會自動響鈴"
+                      textSize = 15f; setPadding(0, 0, 0, 20)
                   }
-                  statusText = TextView(this).apply { text = "狀態：待機監控中"; textSize = 18f; setPadding(0, 0, 0, 32) }
+                  statusText = TextView(this).apply { text = "狀態：待機監控中"; textSize = 18f; setPadding(0, 0, 0, 12) }
+                  debugText = TextView(this).apply { text = "監控事件數：0\n最近命中：尚未偵測到目標文字"; textSize = 14f; setPadding(0, 0, 0, 24) }
                   val btnSettings = Button(this).apply { text = "前往開啟無障礙權限"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }
-                  val btnTest = Button(this).apply { text = "測試警告音效與震動"; setOnClickListener { AlertController.startAlert(this@MainActivity) } }
-                  btnStopAlert = Button(this).apply { text = "停止警報"; isEnabled = false; setOnClickListener { AlertController.stopAlert() } }
+                  btnToggleAlert = Button(this).apply {
+                      text = "測試警告音效與震動"
+                      setOnClickListener {
+                          if (AlertController.isAlerting()) AlertController.stopAlert() else AlertController.startAlert(this@MainActivity)
+                      }
+                  }
                   val btnExit = Button(this).apply {
                       text = "離開程式（停止監控並關閉）"
                       setOnClickListener { AlertController.stopAlert(); ScreenMonitorService.instance?.disableSelf(); finishAffinity() }
                   }
-                  layout.addView(infoText); layout.addView(statusText); layout.addView(btnSettings); layout.addView(btnTest); layout.addView(btnStopAlert); layout.addView(btnExit)
+                  layout.addView(infoText); layout.addView(statusText); layout.addView(debugText); layout.addView(btnSettings); layout.addView(btnToggleAlert); layout.addView(btnExit)
                   setContentView(layout)
               }
-              override fun onStart() { super.onStart(); AlertController.addListener(alertStateListener) }
-              override fun onStop() { AlertController.removeListener(alertStateListener); super.onStop() }
+              override fun onStart() { super.onStart(); AlertController.addListener(stateListener) }
+              override fun onStop() { AlertController.removeListener(stateListener); super.onStop() }
           }
           EOF
 
