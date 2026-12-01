@@ -178,4 +178,91 @@ jobs:
           EOF
 
           cat << 'EOF' > app/src/main/java/com/example/fiveminutealert/ScreenMonitorService.kt
-          package com.example.fiv
+          package com.example.fiveminutealert
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Intent
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          class ScreenMonitorService : AccessibilityService() {
+              companion object { @Volatile var instance: ScreenMonitorService? = null }
+              private var lastAlertTime = 0L
+              private val cooldownMillis = 120_000L
+              private val targetKeywords = listOf("5分鐘", "5 分鐘", "5 min")
+              override fun onServiceConnected() { super.onServiceConnected(); instance = this }
+              override fun onUnbind(intent: Intent?): Boolean { if (instance == this) instance = null; AlertController.stopAlert(); return super.onUnbind(intent) }
+              override fun onDestroy() { if (instance == this) instance = null; AlertController.stopAlert(); super.onDestroy() }
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (AlertController.isAlerting()) return
+                  val now = System.currentTimeMillis()
+                  if (now - lastAlertTime < cooldownMillis) return
+                  val rootNode = rootInActiveWindow ?: return
+                  if (containsTargetText(rootNode)) { lastAlertTime = now; AlertController.startAlert(this) }
+              }
+              private fun containsTargetText(node: AccessibilityNodeInfo?): Boolean {
+                  if (node == null) return false
+                  val textStr = node.text?.toString() ?: ""
+                  val descStr = node.contentDescription?.toString() ?: ""
+                  for (keyword in targetKeywords) {
+                      if (textStr.contains(keyword, ignoreCase = true) || descStr.contains(keyword, ignoreCase = true)) return true
+                  }
+                  for (i in 0 until node.childCount) { if (containsTargetText(node.getChild(i))) return true }
+                  return false
+              }
+              override fun onInterrupt() { AlertController.stopAlert() }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/fiveminutealert/MainActivity.kt
+          package com.example.fiveminutealert
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          class MainActivity : Activity() {
+              private lateinit var statusText: TextView
+              private lateinit var btnStopAlert: Button
+              private val alertStateListener: (Boolean) -> Unit = { alerting ->
+                  runOnUiThread {
+                      if (alerting) {
+                          statusText.text = "狀態：警報響鈴中！按下方「停止警報」可立即關閉。"
+                          btnStopAlert.isEnabled = true
+                      } else {
+                          statusText.text = "狀態：待機監控中"
+                          btnStopAlert.isEnabled = false
+                      }
+                  }
+              }
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 64, 48, 48) }
+                  val infoText = TextView(this).apply {
+                      text = "使用步驟：\n1. 點擊下方按鈕開啟「無障礙設定」\n2. 找到「5分鐘螢幕警告」並開啟\n3. 建議至應用程式資訊將電池設為「無限制」"
+                      textSize = 16f; setPadding(0, 0, 0, 24)
+                  }
+                  statusText = TextView(this).apply { text = "狀態：待機監控中"; textSize = 18f; setPadding(0, 0, 0, 32) }
+                  val btnSettings = Button(this).apply { text = "前往開啟無障礙權限"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }
+                  val btnTest = Button(this).apply { text = "測試警告音效與震動"; setOnClickListener { AlertController.startAlert(this@MainActivity) } }
+                  btnStopAlert = Button(this).apply { text = "停止警報"; isEnabled = false; setOnClickListener { AlertController.stopAlert() } }
+                  val btnExit = Button(this).apply {
+                      text = "離開程式（停止監控並關閉）"
+                      setOnClickListener { AlertController.stopAlert(); ScreenMonitorService.instance?.disableSelf(); finishAffinity() }
+                  }
+                  layout.addView(infoText); layout.addView(statusText); layout.addView(btnSettings); layout.addView(btnTest); layout.addView(btnStopAlert); layout.addView(btnExit)
+                  setContentView(layout)
+              }
+              override fun onStart() { super.onStart(); AlertController.addListener(alertStateListener) }
+              override fun onStop() { AlertController.removeListener(alertStateListener); super.onStop() }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FiveMinuteAlert-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
