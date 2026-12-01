@@ -17,16 +17,15 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
       - name: Generate Project Files
         run: |
           mkdir -p app/src/main/java/com/example/fiveminutealert
           mkdir -p app/src/main/res/xml
           mkdir -p app/src/main/res/values
+
+          cat << 'EOF' > local.properties
+          sdk.dir=/usr/local/lib/android/sdk
+          EOF
 
           cat << 'EOF' > settings.gradle.kts
           rootProject.name = "FiveMinuteAlert"
